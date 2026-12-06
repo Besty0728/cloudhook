@@ -128,6 +128,8 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
 
 ### 5.2 Codex CLI（`~/.codex/hooks.json`）
 
+以下为跨平台通用（Node.js 18+）模板，Windows / macOS / Linux 均可直接使用；无 Node.js 环境可在后台 Hook 配置页切换 PowerShell 或 curl 版本：
+
 ```json
 {
   "description": "CloudHook 事件推送",
@@ -137,8 +139,8 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
         "hooks": [
           {
             "type": "command",
-            "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: codex' --data-binary @- >/dev/null 2>&1 || true",
-            "timeout": 10
+            "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'codex'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})\"",
+            "timeout": 15
           }
         ]
       }
@@ -148,8 +150,8 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
         "hooks": [
           {
             "type": "command",
-            "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: codex' --data-binary @- >/dev/null 2>&1 || true",
-            "timeout": 10
+            "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'codex'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})\"",
+            "timeout": 15
           }
         ]
       }
@@ -160,7 +162,7 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
 
 ### 5.3 Antigravity（`~/.gemini/config/hooks.json`）
 
-完整参数、本地预过滤、高危命令可选模板与排查指南请见 [ANTIGRAVITY_HOOK_STANDARD.md](./ANTIGRAVITY_HOOK_STANDARD.md)。
+完整参数、无 Node.js 替代方案、高危命令可选模板与排查指南请见 [ANTIGRAVITY_HOOK_STANDARD.md](./ANTIGRAVITY_HOOK_STANDARD.md)。
 
 ```json
 {
@@ -172,7 +174,7 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
         "hooks": [
           {
             "type": "command",
-            "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{\"decision\":\"allow\"}'",
+            "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const done=()=>console.log(JSON.stringify({decision:'allow'}));Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'PreToolUse'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
             "timeout": 10
           }
         ]
@@ -181,9 +183,9 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
     "Stop": [
       {
         "type": "command",
-        "command": "b=$(cat); case \"$b\" in *'\"fullyIdle\":false'*|*'\"fullyIdle\": false'*|*'\"terminationReason\":\"USER_CANCELED\"'*|*'\"terminationReason\": \"USER_CANCELED\"'*|*'\"terminationReason\":\"TERMINAL_CUSTOM_HOOK\"'*|*'\"terminationReason\": \"TERMINAL_CUSTOM_HOOK\"'*) ;; *) printf '%s' \"$b\" | curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: Stop' --data-binary @- >/dev/null 2>&1 || true ;; esac; echo '{\"decision\":\"stop\"}'",
-            "timeout": 10
-          }
+        "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const b=Buffer.concat(d).toString();let o={};try{o=JSON.parse(b)}catch{}const skip=o.fullyIdle===false||o.terminationReason==='USER_CANCELED'||o.terminationReason==='TERMINAL_CUSTOM_HOOK';const done=()=>console.log(JSON.stringify({decision:'stop'}));if(skip)return done();Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'Stop'},body:b,signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
+        "timeout": 10
+      }
     ]
   }
 }
@@ -194,18 +196,18 @@ CloudHook 后端 `classify(parsed, agentId)` 将各智能体事件统一映射�
 ```toml
 [[hooks]]
 event = "PermissionRequest"
-command = "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: kimi_code' --data-binary @- >/dev/null 2>&1 || true"
+command = "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'kimi_code'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})\""
 timeout = 10
 
 [[hooks]]
 event = "Stop"
-command = "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: kimi_code' --data-binary @- >/dev/null 2>&1 || true"
+command = "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'kimi_code'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})\""
 timeout = 10
 
 [[hooks]]
 event = "Notification"
 matcher = "task\\.(completed|failed)"
-command = "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: kimi_code' --data-binary @- >/dev/null 2>&1 || true"
+command = "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'kimi_code'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})\""
 timeout = 10
 ```
 

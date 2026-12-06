@@ -611,6 +611,8 @@ async function fetchWithTimeout(url, init, timeoutMs = 8000) {
   finally { clearTimeout(timer); }
 }
 
+const DEFAULT_BARK_TTL = 300; // 5 分钟自动过期消失（Bark v1.6.4+ 同步从通知中心与历史记录移除）
+
 export async function pushBark(barkKey, barkServer = 'https://api.day.app', title, body, options = {}) {
   if (!barkKey || barkKey === 'YOUR_BARK_KEY') return { success: false, message: 'Bark key not configured' };
   if (!title || !body) return { success: false, message: 'Title or body missing' };
@@ -618,6 +620,8 @@ export async function pushBark(barkKey, barkServer = 'https://api.day.app', titl
     const server = barkServer.replace(/\/$/, '');
     const endpoint = `${server}/${encodeURIComponent(barkKey)}`;
     const payload = { title, body, group: options.group || 'CloudHook', level: options.level || 'timeSensitive' };
+    const ttl = options.ttl !== undefined ? options.ttl : DEFAULT_BARK_TTL;
+    if (typeof ttl === 'number' && ttl > 0) payload.ttl = ttl;
     if (options.sound) payload.sound = options.sound;
     if (options.icon) payload.icon = options.icon;
     if (options.url) payload.url = options.url;

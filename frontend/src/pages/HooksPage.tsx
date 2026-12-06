@@ -34,6 +34,7 @@ import { Copy, Check, AlertTriangle } from 'lucide-react';
 const PERM_EVENT = atob('UGVybWlzc2lvblJlcXVlc3Q=');
 
 type AgentTab = 'claude_code' | 'codex' | 'antigravity' | 'kimi_code';
+type PlatformMode = 'universal' | 'windows' | 'posix';
 
 const TABS: { key: AgentTab; label: string }[] = [
   { key: 'claude_code', label: 'Claude Code' },
@@ -42,7 +43,46 @@ const TABS: { key: AgentTab; label: string }[] = [
   { key: 'kimi_code', label: 'Kimi Code' },
 ];
 
+const PLATFORMS: { key: PlatformMode; label: string; hint: string }[] = [
+  { key: 'universal', label: '跨平台通用 (Node.js)', hint: 'Windows / macOS / Linux 直接复制即用（需 Node.js 18+）' },
+  { key: 'windows', label: 'Windows (PowerShell)', hint: 'Windows 原生 PowerShell，无需 Node.js' },
+  { key: 'posix', label: 'macOS / Linux (curl)', hint: 'macOS / Linux 原生 curl + sh，无需 Node.js' },
+];
+
 type CopyFn = (text: string, key: string) => void;
+
+/** 平台切换条：供 command 型 hook 的智能体页签共用 */
+function PlatformSelector({
+  platform,
+  onChange,
+}: {
+  platform: PlatformMode;
+  onChange: (p: PlatformMode) => void;
+}) {
+  const current = PLATFORMS.find((p) => p.key === platform) || PLATFORMS[0];
+  return (
+    <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white/70 backdrop-blur-sm rounded-xl px-4 py-3 border border-gray-200 shadow-sm">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs font-medium text-gray-500 mr-1.5">运行环境：</span>
+        {PLATFORMS.map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            onClick={() => onChange(p.key)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 ${
+              platform === p.key
+                ? 'bg-gray-900 text-white shadow-sm'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <span className="text-xs text-gray-500">{current.hint}</span>
+    </div>
+  );
+}
 
 /** 通用的「可复制配置代码块」卡片，供三个页签共用，避免重复标记 */
 function CodeBlockCard({
@@ -235,68 +275,69 @@ ${handlerBlock}
 function CodexTab({
   endpoint,
   tokenValue,
+  platform,
+  onPlatformChange,
   copied,
   copy,
 }: {
   endpoint: string;
   tokenValue: string;
+  platform: PlatformMode;
+  onPlatformChange: (p: PlatformMode) => void;
   copied: string | null;
   copy: CopyFn;
 }) {
-  // 内联 curl：--data-binary @- 直接读 stdin 的事件 JSON 转发，无需独立脚本。
-  // POSIX 版全部用单引号（JSON 里无需转义）；stdout 必须置空——
-  // Codex 的 Stop hook 要求 stdout 为空或 JSON，curl 输出一律重定向丢弃。
-  const curlPosix = `curl -sS -m 10 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: codex' --data-binary @- >/dev/null 2>&1 || true`;
-  // Windows 版（cmd 语义）：双引号需按 JSON 转义；-o NUL 丢弃响应体保证 stdout 干净
-  const curlWindows = `curl.exe -s -m 10 -X POST \\"${endpoint}\\" -H \\"Content-Type: application/json\\" -H \\"X-CloudHook-Token: ${tokenValue}\\" -H \\"X-Agent-Type: codex\\" --data-binary @- -o NUL`;
+  // 跨平台通用（Node.js 18+）：Windows / macOS / Linux 均用同一条命令，无引号/重定向差异
+  const nodeCmd = `node -e "const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('${endpoint}',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'${tokenValue}','X-Agent-Type':'codex'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})"`;
+  // Windows 原生 PowerShell（无需 Node.js）
+  const winPsCmd = `powershell -NoProfile -Command "$b=[Console]::In.ReadToEnd();try{Invoke-RestMethod -Uri '${endpoint}' -Method Post -ContentType 'application/json' -Headers @{'X-CloudHook-Token'='${tokenValue}';'X-Agent-Type'='codex'} -Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 8|Out-Null}catch{}"`;
+  // POSIX curl + Windows curl.exe（无需 Node.js）
+  const curlPosix = `curl -sS --connect-timeout 3 -m 8 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: codex' --data-binary @- >/dev/null 2>&1 || true`;
+  const curlWindows = `curl.exe -sS --connect-timeout 3 -m 8 -X POST "${endpoint}" -H "Content-Type: application/json" -H "X-CloudHook-Token: ${tokenValue}" -H "X-Agent-Type: codex" --data-binary @- -o NUL 2>NUL || exit /b 0`;
 
-  const codexHandlerBlock = `      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "${curlPosix}",
-            "commandWindows": "${curlWindows}",
-            "timeout": 30
-          }
-        ]
-      }`;
+  const handlerObj =
+    platform === 'universal'
+      ? { type: 'command', command: nodeCmd, timeout: 15 }
+      : platform === 'windows'
+        ? { type: 'command', command: winPsCmd, timeout: 15 }
+        : { type: 'command', command: curlPosix, commandWindows: curlWindows, timeout: 15 };
 
-  const codexHooksJson = `{
-  "description": "CloudHook 事件推送",
-  "hooks": {
-    "${PERM_EVENT}": [
-${codexHandlerBlock}
-    ],
-    "Stop": [
-${codexHandlerBlock}
-    ]
-  }
-}`;
+  const codexHooksJson = JSON.stringify(
+    {
+      description: 'CloudHook 事件推送',
+      hooks: {
+        [PERM_EVENT]: [{ hooks: [handlerObj] }],
+        Stop: [{ hooks: [handlerObj] }],
+      },
+    },
+    null,
+    2
+  );
 
   return (
     <>
       {/* 说明 */}
-      <div className="mb-8 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
+      <div className="mb-6 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
         <h2 className="text-lg font-semibold text-gray-900 mb-3 tracking-tight">📝 配置步骤</h2>
         <div className="space-y-2 text-sm text-gray-700 tracking-wide">
           <p>
-            Codex 支持独立的 <code className="px-2 py-0.5 bg-gray-200 rounded">hooks.json</code> 配置文件（与 Claude Code 的 hooks 段格式一致）。
-            handler 只支持 <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 类型，但 command 里内联 curl 用
-            <code className="px-2 py-0.5 bg-gray-200 rounded">--data-binary @-</code> 直接读 stdin 转发即可，<strong>无需任何脚本文件</strong>。
+            Codex 支持独立的 <code className="px-2 py-0.5 bg-gray-200 rounded">hooks.json</code> 配置文件（与 Claude Code 的 hooks 段格式一致），handler 为 <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 类型，<strong>无需任何外部脚本文件</strong>。
           </p>
-          <p>1. 打开或新建 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.codex/hooks.json</code>（用户级；项目级放 <code className="px-2 py-0.5 bg-gray-200 rounded">&lt;项目&gt;/.codex/hooks.json</code>），把下方配置粘贴进去——端点和 Token 已自动填好</p>
-          <p>2. Windows 无需额外处理：每个 handler 的 <code className="px-2 py-0.5 bg-gray-200 rounded">commandWindows</code> 字段已提供等价命令（Windows 10+ 自带 curl.exe）</p>
+          <p>1. 打开或新建 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.codex/hooks.json</code>（Windows 为 <code className="px-2 py-0.5 bg-gray-200 rounded">%USERPROFILE%\.codex\hooks.json</code>；项目级放 <code className="px-2 py-0.5 bg-gray-200 rounded">&lt;项目&gt;/.codex/hooks.json</code>），粘贴下方配置——端点和 Token 已自动填好</p>
+          <p>2. 默认提供 <strong>跨平台通用 (Node.js)</strong> 模板，Windows / macOS / Linux 可直接复制使用；若未安装 Node.js，可切换为 Windows (PowerShell) 或 macOS / Linux (curl)</p>
           <p>3. 首次加载新 hook 时 Codex 会要求确认信任该配置，确认即可生效</p>
           <p>4. 触发一次 Codex 事件（如请求一次权限或完成一轮响应），确认 Bark 收到推送</p>
         </div>
       </div>
 
+      <PlatformSelector platform={platform} onChange={onPlatformChange} />
+
       <CodeBlockCard
         title="hooks.json 配置"
-        subtitle="注册权限请求与 Stop 两个事件；command 内联 curl 读 stdin 直接转发"
+        subtitle="注册权限请求与 Stop 两个事件；直接读 stdin 转发，静默 stdout 避免干扰 Codex"
         badge="~/.codex/hooks.json"
         code={codexHooksJson}
-        copyKey="codex-json"
+        copyKey={`codex-json-${platform}`}
         copied={copied}
         onCopy={copy}
       />
@@ -350,19 +391,35 @@ ${codexHandlerBlock}
 function AntigravityTab({
   endpoint,
   tokenValue,
+  platform,
+  onPlatformChange,
   copied,
   copy,
 }: {
   endpoint: string;
   tokenValue: string;
+  platform: PlatformMode;
+  onPlatformChange: (p: PlatformMode) => void;
   copied: string | null;
   copy: CopyFn;
 }) {
-  // 内联 curl（零脚本）。Antigravity 的事件 JSON 不带事件名，必须按注册事件带上 X-Hook-Event 头；
-  // 且 Antigravity 要求 hook stdout 必须输出合法 JSON（如 {"decision":"allow"} / {"decision":"stop"}）。
-  const preToolUseCmd = `curl -sS --connect-timeout 3 -m 5 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{"decision":"allow"}'`;
+  // Antigravity 在 Unix 下通过 sh -c、Windows 下通过 cmd /c 执行 command，
+  // 且要求 stdout 必须输出合法 JSON（如 {"decision":"allow"} / {"decision":"stop"}）。
+  // 默认使用跨平台 Node.js 单行命令，Windows / macOS / Linux 完全一致且支持精确 JSON 预过滤；
+  // 同时提供 Windows PowerShell 与 macOS / Linux curl 版本供无 Node.js 环境切换。
+  const preToolUseCmd =
+    platform === 'universal'
+      ? `node -e "const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const done=()=>console.log(JSON.stringify({decision:'allow'}));Promise.resolve().then(()=>fetch('${endpoint}',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'${tokenValue}','X-Agent-Type':'antigravity','X-Hook-Event':'PreToolUse'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})"`
+      : platform === 'windows'
+        ? `powershell -NoProfile -Command "$b=[Console]::In.ReadToEnd();try{Invoke-RestMethod -Uri '${endpoint}' -Method Post -ContentType 'application/json' -Headers @{'X-CloudHook-Token'='${tokenValue}';'X-Agent-Type'='antigravity';'X-Hook-Event'='PreToolUse'} -Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 5|Out-Null}catch{};Write-Output (@{decision='allow'}|ConvertTo-Json -Compress)"`
+        : `curl -sS --connect-timeout 3 -m 5 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{"decision":"allow"}'`;
 
-  const stopCmd = `b=$(cat); case "$b" in *'"fullyIdle":false'*|*'"fullyIdle": false'*|*'"terminationReason":"USER_CANCELED"'*|*'"terminationReason": "USER_CANCELED"'*|*'"terminationReason":"TERMINAL_CUSTOM_HOOK"'*|*'"terminationReason": "TERMINAL_CUSTOM_HOOK"'*) ;; *) printf '%s' "$b" | curl -sS --connect-timeout 3 -m 5 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: Stop' --data-binary @- >/dev/null 2>&1 || true ;; esac; echo '{"decision":"stop"}'`;
+  const stopCmd =
+    platform === 'universal'
+      ? `node -e "const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const b=Buffer.concat(d).toString();let o={};try{o=JSON.parse(b)}catch{}const skip=o.fullyIdle===false||o.terminationReason==='USER_CANCELED'||o.terminationReason==='TERMINAL_CUSTOM_HOOK';const done=()=>console.log(JSON.stringify({decision:'stop'}));if(skip)return done();Promise.resolve().then(()=>fetch('${endpoint}',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'${tokenValue}','X-Agent-Type':'antigravity','X-Hook-Event':'Stop'},body:b,signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})"`
+      : platform === 'windows'
+        ? `powershell -NoProfile -Command "$b=[Console]::In.ReadToEnd();$s=$false;try{$o=$b|ConvertFrom-Json;if($o.fullyIdle -eq $false -or $o.terminationReason -in @('USER_CANCELED','TERMINAL_CUSTOM_HOOK')){$s=$true}}catch{};if(-not $s){try{Invoke-RestMethod -Uri '${endpoint}' -Method Post -ContentType 'application/json' -Headers @{'X-CloudHook-Token'='${tokenValue}';'X-Agent-Type'='antigravity';'X-Hook-Event'='Stop'} -Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 5|Out-Null}catch{}};Write-Output (@{decision='stop'}|ConvertTo-Json -Compress)"`
+        : `b=$(cat); case "$b" in *'"fullyIdle":false'*|*'"fullyIdle": false'*|*'"terminationReason":"USER_CANCELED"'*|*'"terminationReason": "USER_CANCELED"'*|*'"terminationReason":"TERMINAL_CUSTOM_HOOK"'*|*'"terminationReason": "TERMINAL_CUSTOM_HOOK"'*) ;; *) printf '%s' "$b" | curl -sS --connect-timeout 3 -m 5 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: Stop' --data-binary @- >/dev/null 2>&1 || true ;; esac; echo '{"decision":"stop"}'`;
 
   const antigravityJson = JSON.stringify(
     {
@@ -410,25 +467,26 @@ function AntigravityTab({
   return (
     <>
       {/* 说明 */}
-      <div className="mb-8 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
+      <div className="mb-6 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
         <h2 className="text-lg font-semibold text-gray-900 mb-3 tracking-tight">📝 配置步骤</h2>
         <div className="space-y-2 text-sm text-gray-700 tracking-wide">
           <p>
-            Antigravity 仅支持 <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 型 hook，下方配置已内联 curl 读 stdin 转发并输出合规 JSON 决策，<strong>无需任何脚本文件</strong>。其事件 payload 不含事件名字段，因此每条 command 均携带了 <code className="px-2 py-0.5 bg-gray-200 rounded">X-Hook-Event</code> 请求头。
+            Antigravity 仅支持 <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 型 hook，且要求 stdout 必须输出合法 JSON 决策。下方默认提供 <strong>跨平台通用 (Node.js)</strong> 模板，Windows / macOS / Linux 均可直接复制使用，<strong>无需任何脚本文件</strong>；无 Node.js 环境也可一键切换 Windows (PowerShell) 或 macOS / Linux (curl)。
           </p>
-          <p>1. 打开 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.gemini/config/hooks.json</code>（或工作区内的 <code className="px-2 py-0.5 bg-gray-200 rounded">.agents/hooks.json</code>，需使用 <strong>UTF-8 无 BOM</strong> 编码），粘贴下方推荐配置——端点和 Token 已自动填好</p>
+          <p>1. 打开 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.gemini/config/hooks.json</code>（Windows 为 <code className="px-2 py-0.5 bg-gray-200 rounded">%USERPROFILE%\.gemini\config\hooks.json</code>，或工作区内 <code className="px-2 py-0.5 bg-gray-200 rounded">.agents/hooks.json</code>，需使用 <strong>UTF-8 无 BOM</strong> 编码），粘贴下方推荐配置——端点和 Token 已自动填好</p>
           <p>2. 在 Antigravity CLI 中执行 <code className="px-2 py-0.5 bg-gray-200 rounded">/hooks</code>（或在 IDE 的 Customizations &gt; Hooks 面板）确认配置已正确加载</p>
-          <p>3. Windows 环境请将命令中的 <code className="px-2 py-0.5 bg-gray-200 rounded">curl</code> 替换为 <code className="px-2 py-0.5 bg-gray-200 rounded">curl.exe</code>，并改用 cmd.exe / PowerShell 语法（如用 <code className="px-2 py-0.5 bg-gray-200 rounded">NUL</code> 替代 <code className="px-2 py-0.5 bg-gray-200 rounded">/dev/null</code>）</p>
-          <p>4. 触发一次提问/审批或完成一轮对话，确认 Bark 收到推送</p>
+          <p>3. 触发一次提问/审批或完成一轮对话，确认 Bark 收到推送</p>
         </div>
       </div>
+
+      <PlatformSelector platform={platform} onChange={onPlatformChange} />
 
       <CodeBlockCard
         title="推荐配置（零噪音 hooks.json）"
         subtitle="PreToolUse 仅匹配 ask_question|ask_permission；Stop 本地预过滤取消/非完全空闲状态，仅在需要关注时推送"
         badge="~/.gemini/config/hooks.json"
         code={antigravityJson}
-        copyKey="antigravity-json"
+        copyKey={`antigravity-json-${platform}`}
         copied={copied}
         onCopy={copy}
       />
@@ -437,7 +495,7 @@ function AntigravityTab({
         title="可选：高危命令告警（run_command）"
         subtitle="追加到上方 cloudhook.PreToolUse 数组中。CloudHook 后端会自动静默低/中风险命令，仅推送高危/严重命令（sudo、rm -rf、git push --force、curl|sh 等）"
         code={highRiskRunCommandJson}
-        copyKey="antigravity-run-command-json"
+        copyKey={`antigravity-run-command-json-${platform}`}
         copied={copied}
         onCopy={copy}
       />
@@ -505,13 +563,10 @@ function AntigravityTab({
               • <strong>stdout 必须输出合法 JSON</strong>：<code className="px-1 py-0.5 bg-gray-100 rounded">PreToolUse</code> 末尾必须输出 <code className="px-1 py-0.5 bg-gray-100 rounded">{'{"decision":"allow"}'}</code>（将审批权交还默认策略，不会绕过安全弹窗）；<code className="px-1 py-0.5 bg-gray-100 rounded">Stop</code> 末尾输出 <code className="px-1 py-0.5 bg-gray-100 rounded">{'{"decision":"stop"}'}</code>。
             </p>
             <p>
-              • <strong>同步阻塞与短超时</strong>：Hook 为同步阻塞执行，curl 务必配置 <code className="px-1 py-0.5 bg-gray-100 rounded">--connect-timeout 3 -m 5</code> 与 <code className="px-1 py-0.5 bg-gray-100 rounded">|| true</code>，并将 handler 的 <code className="px-1 py-0.5 bg-gray-100 rounded">timeout</code> 设为 <code className="px-1 py-0.5 bg-gray-100 rounded">10</code> 秒，防止网络波动卡死 Agent。
+              • <strong>跨平台与短超时</strong>：Hook 为同步阻塞执行，默认 <strong>跨平台通用 (Node.js)</strong> 模板在 Windows（<code className="px-1 py-0.5 bg-gray-100 rounded">cmd /c</code>）与 macOS / Linux（<code className="px-1 py-0.5 bg-gray-100 rounded">sh -c</code>）下均可直接运行，内置 5 秒超时与静默异常捕获（fail-open），handler <code className="px-1 py-0.5 bg-gray-100 rounded">timeout</code> 设为 <code className="px-1 py-0.5 bg-gray-100 rounded">10</code> 秒。无 Node.js 环境可直接在上方切换到 <strong>Windows (PowerShell)</strong> 或 <strong>macOS / Linux (curl)</strong> 模板。
             </p>
             <p>
               • <strong>文件编码与校验</strong>：<code className="px-1 py-0.5 bg-gray-100 rounded">hooks.json</code> 必须保存为 <strong>UTF-8 无 BOM</strong>；修改后可在 CLI 中运行 <code className="px-1 py-0.5 bg-gray-100 rounded">/hooks</code> 验证配置解析状态。
-            </p>
-            <p>
-              • <strong>Windows 提示</strong>：Windows 下请使用 <code className="px-1 py-0.5 bg-gray-100 rounded">curl.exe</code> 并改用 cmd.exe / PowerShell 语法（或将 command 指向本地脚本），同时确保 stdout 仍只输出合法 JSON。
             </p>
           </div>
         </div>
@@ -525,64 +580,75 @@ function AntigravityTab({
 function KimiCodeTab({
   endpoint,
   tokenValue,
+  platform,
+  onPlatformChange,
   copied,
   copy,
 }: {
   endpoint: string;
   tokenValue: string;
+  platform: PlatformMode;
+  onPlatformChange: (p: PlatformMode) => void;
   copied: string | null;
   copy: CopyFn;
 }) {
-  // 内联 curl（同 Codex 页签，零脚本）。Kimi Code 的事件 JSON（snake_case，
-  // 含 hook_event_name）经 stdin 传入，--data-binary @- 直接转发。
-  // Stop 是可阻断事件、同步等待 hook 完成才结束回合，故 -m 8 设短超时；
-  // stdout 必须重定向丢弃——若输出 JSON 可能被当成 hookSpecificOutput 决策解析。
-  const kimiCurl = `curl -sS -m 8 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: kimi_code' --data-binary @- >/dev/null 2>&1 || true`;
+  // Kimi Code 的事件 JSON（snake_case，含 hook_event_name）经 stdin 传入。
+  // Stop 是可阻断事件、同步等待 hook 完成才结束回合，故设 8 秒短超时；
+  // stdout 必须保持为空——若输出 JSON 可能被当成 hookSpecificOutput 决策解析。
+  const kimiCmd =
+    platform === 'universal'
+      ? `node -e "const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{Promise.resolve().then(()=>fetch('${endpoint}',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'${tokenValue}','X-Agent-Type':'kimi_code'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(8000)})).catch(()=>{})})"`
+      : platform === 'windows'
+        ? `powershell -NoProfile -Command "$b=[Console]::In.ReadToEnd();try{Invoke-RestMethod -Uri '${endpoint}' -Method Post -ContentType 'application/json' -Headers @{'X-CloudHook-Token'='${tokenValue}';'X-Agent-Type'='kimi_code'} -Body ([System.Text.Encoding]::UTF8.GetBytes($b)) -TimeoutSec 8|Out-Null}catch{}"`
+        : `curl -sS --connect-timeout 3 -m 8 -X POST '${endpoint}' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: ${tokenValue}' -H 'X-Agent-Type: kimi_code' --data-binary @- >/dev/null 2>&1 || true`;
+
+  // JSON.stringify 产出合法的单行 TOML 基本字符串（自动转义 \" 与 \\）
+  const kimiCmdToml = JSON.stringify(kimiCmd);
 
   // TOML 基本字符串里 \\ 表示一个反斜杠：产物文本须是 task\\.(completed|failed)，
   // 故 JS 模板字符串里写四个反斜杠
   const kimiConfigToml = `[[hooks]]
 event = "${PERM_EVENT}"
-command = "${kimiCurl}"
+command = ${kimiCmdToml}
 timeout = 10
 
 [[hooks]]
 event = "Stop"
-command = "${kimiCurl}"
+command = ${kimiCmdToml}
 timeout = 10
 
 [[hooks]]
 event = "Notification"
 matcher = "task\\\\.(completed|failed)"
-command = "${kimiCurl}"
+command = ${kimiCmdToml}
 timeout = 10`;
 
   return (
     <>
       {/* 说明 */}
-      <div className="mb-8 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
+      <div className="mb-6 bg-gradient-to-r from-gray-50 to-stone-50 border border-gray-200 rounded-2xl p-6">
         <h2 className="text-lg font-semibold text-gray-900 mb-3 tracking-tight">📝 配置步骤</h2>
         <div className="space-y-2 text-sm text-gray-700 tracking-wide">
           <p>
             Kimi Code 的 hook 写在 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.kimi-code/config.toml</code> 的
             <code className="px-2 py-0.5 bg-gray-200 rounded">[[hooks]]</code> TOML 数组里，只支持
-            <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 型 hook。事件 JSON 经 stdin 传入
-            （snake_case，含 <code className="px-2 py-0.5 bg-gray-200 rounded">hook_event_name</code>），command 里内联 curl 用
-            <code className="px-2 py-0.5 bg-gray-200 rounded">--data-binary @-</code> 读 stdin 直接转发即可，<strong>无需任何脚本文件</strong>。
+            <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> 型 hook。默认提供 <strong>跨平台通用 (Node.js)</strong> 模板，Windows / macOS / Linux 均可直接复制使用，<strong>无需任何脚本文件</strong>。
           </p>
-          <p>1. 打开或新建 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.kimi-code/config.toml</code>，把下方 <code className="px-2 py-0.5 bg-gray-200 rounded">[[hooks]]</code> 段追加进去——端点和 Token 已自动填好</p>
+          <p>1. 打开或新建 <code className="px-2 py-0.5 bg-gray-200 rounded">~/.kimi-code/config.toml</code>（Windows 为 <code className="px-2 py-0.5 bg-gray-200 rounded">%USERPROFILE%\.kimi-code\config.toml</code>），把下方 <code className="px-2 py-0.5 bg-gray-200 rounded">[[hooks]]</code> 段追加进去——端点和 Token 已自动填好</p>
           <p>2. 注意每条 <code className="px-2 py-0.5 bg-gray-200 rounded">[[hooks]]</code> 规则只允许 <code className="px-2 py-0.5 bg-gray-200 rounded">event</code> / <code className="px-2 py-0.5 bg-gray-200 rounded">matcher</code> / <code className="px-2 py-0.5 bg-gray-200 rounded">command</code> / <code className="px-2 py-0.5 bg-gray-200 rounded">timeout</code> 四个字段，<strong>多写字段会导致配置加载失败</strong></p>
-          <p>3. Windows 环境把命令中的 <code className="px-2 py-0.5 bg-gray-200 rounded">curl</code> 与 <code className="px-2 py-0.5 bg-gray-200 rounded">/dev/null</code> 分别换成 <code className="px-2 py-0.5 bg-gray-200 rounded">curl.exe</code> 与 <code className="px-2 py-0.5 bg-gray-200 rounded">NUL</code></p>
+          <p>3. 若未安装 Node.js，可直接在下方切换为 <strong>Windows (PowerShell)</strong> 或 <strong>macOS / Linux (curl)</strong></p>
           <p>4. 保存后触发一次 Kimi Code 事件（如请求一次权限或完成一轮响应），确认 Bark 收到推送</p>
         </div>
       </div>
 
+      <PlatformSelector platform={platform} onChange={onPlatformChange} />
+
       <CodeBlockCard
         title="config.toml 配置"
-        subtitle="注册权限请求、Stop 与后台任务状态三类事件；command 内联 curl 读 stdin 直接转发"
+        subtitle="注册权限请求、Stop 与后台任务状态三类事件；直接读 stdin 转发并保持 stdout 静默"
         badge="~/.kimi-code/config.toml"
         code={kimiConfigToml}
-        copyKey="kimi-toml"
+        copyKey={`kimi-toml-${platform}`}
         copied={copied}
         onCopy={copy}
       />
@@ -648,6 +714,7 @@ export default function HooksPage() {
   const token = useAuthStore((s) => s.token);
   const [copied, setCopied] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AgentTab>('claude_code');
+  const [platform, setPlatform] = useState<PlatformMode>('universal');
 
   // 部署地址取当前站点 origin，端点固定 /api/hook
   const endpoint = `${window.location.origin}/api/hook`;
@@ -745,9 +812,9 @@ export default function HooksPage() {
 
       {/* Tab 内容 */}
       {activeTab === 'claude_code' && <ClaudeCodeTab endpoint={endpoint} tokenValue={tokenValue} copied={copied} copy={copy} />}
-      {activeTab === 'codex' && <CodexTab endpoint={endpoint} tokenValue={tokenValue} copied={copied} copy={copy} />}
-      {activeTab === 'antigravity' && <AntigravityTab endpoint={endpoint} tokenValue={tokenValue} copied={copied} copy={copy} />}
-      {activeTab === 'kimi_code' && <KimiCodeTab endpoint={endpoint} tokenValue={tokenValue} copied={copied} copy={copy} />}
+      {activeTab === 'codex' && <CodexTab endpoint={endpoint} tokenValue={tokenValue} platform={platform} onPlatformChange={setPlatform} copied={copied} copy={copy} />}
+      {activeTab === 'antigravity' && <AntigravityTab endpoint={endpoint} tokenValue={tokenValue} platform={platform} onPlatformChange={setPlatform} copied={copied} copy={copy} />}
+      {activeTab === 'kimi_code' && <KimiCodeTab endpoint={endpoint} tokenValue={tokenValue} platform={platform} onPlatformChange={setPlatform} copied={copied} copy={copy} />}
 
       {/* 底部提示（页签外共用） */}
       <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6">

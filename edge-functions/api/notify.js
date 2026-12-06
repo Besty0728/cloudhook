@@ -340,7 +340,8 @@ export async function onRequestPost(context) {
               message.title, message.body,
               {
                 group: 'CloudHook',
-                level: (config.notifier && config.notifier.level) || 'timeSensitive'
+                level: (config.notifier && config.notifier.level) || 'timeSensitive',
+                ttl: (config.notifier && config.notifier.ttl !== undefined) ? config.notifier.ttl : 300
               }
             );
             pushed = !!(pushResult && pushResult.success);

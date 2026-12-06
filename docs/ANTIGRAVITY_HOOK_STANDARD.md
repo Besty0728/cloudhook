@@ -208,9 +208,9 @@ Antigravity 的 Hook 目前**全部同步执行并阻塞 Agent 循环**，接入
 
 将以下内容写入 `~/.gemini/config/hooks.json`（或项目级 `.agents/hooks.json`），替换 `<ENDPOINT>`（如 `https://your-app.edgeone.app/api/hook`）与 `<TOKEN>`：
 
-### 6.1 推荐零噪音模板（日常必选）
+### 6.1 推荐零噪音模板（跨平台通用，Windows / macOS / Linux 直接可用）
 
-仅监听 `ask_question`、`ask_permission` 与 `Stop`（本地预过滤掉 `fullyIdle:false`、`USER_CANCELED`、`TERMINAL_CUSTOM_HOOK`）：
+仅监听 `ask_question`、`ask_permission` 与 `Stop`（基于 Node.js 18+ 原生 `fetch` + `JSON.parse`，跨平台零引号差异，且精确解析 JSON 预过滤 `fullyIdle:false`、`USER_CANCELED`、`TERMINAL_CUSTOM_HOOK`）：
 
 ```json
 {
@@ -222,7 +222,7 @@ Antigravity 的 Hook 目前**全部同步执行并阻塞 Agent 循环**，接入
         "hooks": [
           {
             "type": "command",
-            "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{\"decision\":\"allow\"}'",
+            "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const done=()=>console.log(JSON.stringify({decision:'allow'}));Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'PreToolUse'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
             "timeout": 10
           }
         ]
@@ -231,8 +231,8 @@ Antigravity 的 Hook 目前**全部同步执行并阻塞 Agent 循环**，接入
     "Stop": [
       {
         "type": "command",
-        "command": "b=$(cat); case \"$b\" in *'\"fullyIdle\":false'*|*'\"fullyIdle\": false'*|*'\"terminationReason\":\"USER_CANCELED\"'*|*'\"terminationReason\": \"USER_CANCELED\"'*|*'\"terminationReason\":\"TERMINAL_CUSTOM_HOOK\"'*|*'\"terminationReason\": \"TERMINAL_CUSTOM_HOOK\"'*) ;; *) printf '%s' \"$b\" | curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: Stop' --data-binary @- >/dev/null 2>&1 || true ;; esac; echo '{\"decision\":\"stop\"}'",
-            "timeout": 10
+        "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const b=Buffer.concat(d).toString();let o={};try{o=JSON.parse(b)}catch{}const skip=o.fullyIdle===false||o.terminationReason==='USER_CANCELED'||o.terminationReason==='TERMINAL_CUSTOM_HOOK';const done=()=>console.log(JSON.stringify({decision:'stop'}));if(skip)return done();Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'Stop'},body:b,signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
+        "timeout": 10
       }
     ]
   }
@@ -249,7 +249,7 @@ Antigravity 的 Hook 目前**全部同步执行并阻塞 Agent 循环**，接入
   "hooks": [
     {
       "type": "command",
-      "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{\"decision\":\"allow\"}'",
+      "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const done=()=>console.log(JSON.stringify({decision:'allow'}));Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'PreToolUse'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
       "timeout": 10
     }
   ]
@@ -266,18 +266,18 @@ Antigravity 的 Hook 目前**全部同步执行并阻塞 Agent 循环**，接入
   "hooks": [
     {
       "type": "command",
-      "command": "curl -sS --connect-timeout 3 -m 5 -X POST '<ENDPOINT>' -H 'Content-Type: application/json' -H 'X-CloudHook-Token: <TOKEN>' -H 'X-Agent-Type: antigravity' -H 'X-Hook-Event: PreToolUse' --data-binary @- >/dev/null 2>&1 || true; echo '{\"decision\":\"allow\"}'",
+      "command": "node -e \"const d=[];process.stdin.on('data',c=>d.push(c)).on('end',()=>{const done=()=>console.log(JSON.stringify({decision:'allow'}));Promise.resolve().then(()=>fetch('<ENDPOINT>',{method:'POST',headers:{'Content-Type':'application/json','X-CloudHook-Token':'<TOKEN>','X-Agent-Type':'antigravity','X-Hook-Event':'PreToolUse'},body:Buffer.concat(d).toString(),signal:AbortSignal.timeout(5000)})).catch(()=>{}).finally(done)})\"",
       "timeout": 10
     }
   ]
 }
 ```
 
-### 6.4 Windows 环境适配说明
+### 6.4 无 Node.js 环境替代方案（PowerShell / curl）
 
-Windows 下 Antigravity 使用 `cmd /c` 执行 `command`：
-- 将 `curl` 替换为 `curl.exe`（Windows 10+ 内置），`>/dev/null 2>&1` 替换为 `>NUL 2>&1`。
-- `cmd /c` 不支持 POSIX `case ... esac`，建议将本地预过滤逻辑写入短 PowerShell 单行命令或独立 `.ps1` 脚本，并在结尾输出 `{"decision":"allow"}` / `{"decision":"stop"}`。
+若目标机器未安装 Node.js 18+，可在 CloudHook 管理后台 **Hook 配置 → Antigravity** 页签顶部切换运行环境直接复制：
+- **Windows（PowerShell）**：通过 `powershell -NoProfile -Command` + `Invoke-RestMethod` + `ConvertTo-Json -Compress` 实现，天然兼容 `cmd /c` 且无 UTF-8 乱码。
+- **macOS / Linux（curl）**：通过 `curl --connect-timeout 3 -m 5` + POSIX `case` 预过滤 + `echo '{"decision":"allow"}'` 实现。
 
 ---
 
